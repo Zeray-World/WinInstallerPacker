@@ -1,0 +1,44 @@
+# ========== 作者自用的操作清单 ==========
+项目名与About文案.md
+
+# ========== 大体积第三方安装包（不进仓库） ==========
+# Inno Setup 官方安装包，14 MB，官网可直接下载
+innosetup-*.exe
+# 打包产物
+*Setup*.exe
+*-v*.exe
+
+# ========== 运行产物 ==========
+# 记住 ISCC 路径和上次输出目录，含本机绝对路径
+config.json
+
+# 测试生成的临时脚本与产物
+*.iss.bak
+selftest_*/
+fulltest_*/
+
+# ========== Python 缓存 ==========
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# ========== 编辑器 / 系统 ==========
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+~$*
+
+# desktop.ini 只是文件夹图标配置，且内含本机绝对路径
+desktop.ini
