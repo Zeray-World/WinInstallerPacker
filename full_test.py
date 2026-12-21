@@ -161,26 +161,30 @@ check("额外文件: 单文件", 'Source: "%s\\单文件.txt"' % TMP in s_extra)
 
 # 排除规则（Excludes）
 check("目录模式默认 Excludes 写入脚本",
-      'Excludes: ".git\\,node_modules\\,*.log"' in s_dir)
+      'Excludes: ".git\\*,node_modules\\*,*.log"' in s_dir)
 adv_noexcl = dict(ADV, _excludes="")
 check("清空排除规则则不写 Excludes", "Excludes:" not in gen(cfg_dir, adv_noexcl))
-check("parse_excludes 自动补目录反斜杠",
-      packer.parse_excludes(".git, node_modules, *.log") == [".git\\", "node_modules\\", "*.log"])
+check("parse_excludes 目录补成 目录\\*",
+      packer.parse_excludes(".git, .git\\, node_modules, *.log")
+      == [".git\\*", ".git\\*", "node_modules\\*", "*.log"])
 excl_src = TMP / "排除测试"
 (excl_src / ".git" / "objects").mkdir(parents=True)
 (excl_src / "node_modules" / "pkg").mkdir(parents=True)
-(excl_src / "子目录" / "node_modules").mkdir(parents=True)
-(excl_src / "data").mkdir(parents=True)
+(excl_src / "audio").mkdir(parents=True)
+(excl_src / "docs").mkdir(parents=True)
 (excl_src / "app.exe").write_bytes(b"MZ")
-(excl_src / "data" / "a.dll").write_bytes(b"x")
+(excl_src / "keep.txt").write_text("x")
+(excl_src / "docs" / "readme.md").write_text("x")
 (excl_src / "debug.log").write_text("x")
-(excl_src / ".git" / "objects" / "blob").write_text("x")
+(excl_src / ".git" / "config").write_text("x")
+(excl_src / "audio" / "song.mp3").write_text("x")
 (excl_src / "node_modules" / "pkg" / "index.js").write_text("x")
-(excl_src / "子目录" / "node_modules" / "x.js").write_text("x")
-excl_cnt = packer.count_source_files(str(excl_src), ADV["_excludes"])
-check("排除文件数统计（扣除 .git/node_modules/*.log）", excl_cnt == 2, repr(excl_cnt))
+excl_cnt = packer.count_source_files(str(excl_src),
+                                     r".git\,node_modules\,audio\,*.log")
+check("排除文件数统计（.git\\/node_modules\\/audio\\ 按目录规则）",
+      excl_cnt == 3, repr(excl_cnt))
 check("排除规则为空时统计全部文件",
-      packer.count_source_files(str(excl_src), "") == 6,
+      packer.count_source_files(str(excl_src), "") == 7,
       repr(packer.count_source_files(str(excl_src), "")))
 
 # 装完运行
@@ -318,6 +322,31 @@ else:
     prodB = outB / "测试应用-1.0.exe"
     check("编译B: 目录+额外+注册表+多语言", rB.returncode == 0 and prodB.is_file(),
           (rB.stdout or b"").decode("gbk", "replace")[-300:])
+
+    # 场景D: 排除规则真实编译 + 静默安装核验
+    outD = TMP / "outD"; outD.mkdir()
+    cfgD = make_cfg(TMP, name="排除测试", is_dir=True, src=str(excl_src),
+                    exe_name="app.exe", out=str(outD), lang="English")
+    advD = dict(ADV, _excludes=r".git\,node_modules\,audio\,*.log")
+    sD, _ = packer.build_script(cfgD, advD, inno_dir=INNO_DIR)
+    issD = TMP / "D.iss"; issD.write_text(sD, encoding="utf-8-sig")
+    rD = subprocess.run([ISCC, str(issD)], capture_output=True, timeout=300)
+    prodD = outD / "排除测试-1.0.exe"
+    check("编译D: 排除规则目录", rD.returncode == 0 and prodD.is_file(),
+          (rD.stdout or b"").decode("gbk", "replace")[-300:])
+    if prodD.is_file():
+        instD = TMP / "安装 排除"; instD.mkdir()
+        rID = subprocess.run([str(prodD), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                              "/DIR=" + str(instD)], capture_output=True, timeout=300)
+        time.sleep(1)
+        inst_files = sorted(str(p.relative_to(instD)) for p in instD.rglob("*")
+                            if p.is_file() and not p.name.startswith("unins"))
+        print("      安装后文件:", inst_files)
+        check("排除规则生效: 仅保留 app.exe/keep.txt/docs",
+              inst_files == ["app.exe", "docs\\readme.md", "keep.txt"], repr(inst_files))
+        cntD = packer.count_source_files(str(excl_src), advD["_excludes"])
+        check("进度统计文件数与实际打包文件数一致",
+              cntD == len(inst_files), "%d vs %d" % (cntD, len(inst_files)))
 
     # 场景C: 静默安装 → 注册表验证 → 静默卸载 → 注册表消失（用 lowest 权限装到临时目录）
     if prodA.is_file():

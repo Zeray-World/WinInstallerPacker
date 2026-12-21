@@ -144,7 +144,7 @@ Click **"高级 ▾"** (advanced) at the bottom left to expand the full paramete
 | Tab | Contents |
 |---|---|
 | **Setup** | AppId, default install dir, privilege level, uninstallable or not, uninstall icon, wizard style |
-| **Files** | Extra files/folders to bundle, file flags, exclude patterns `_excludes` (defaults to `.git\`, `node_modules\`, `*.log`; comma/`|`/newline separated, wildcards supported, folders end with a backslash; empty = exclude nothing) |
+| **Files** | Extra files/folders to bundle, file flags, exclude patterns `_excludes` (defaults to `.git\*`, `node_modules\*`, `*.log`; comma/`|`/newline separated, wildcards supported; Inno Setup requires folders as `dir\*`, plain `dir\` or `dir` is normalized to `dir\*`; empty = exclude nothing) |
 | **Icons** | Working directory, shortcut comment |
 | **Run** | Auto-run the main program after install, plus arguments |
 | **Languages** | Controlled by the installer-language selector above |
@@ -186,7 +186,7 @@ Options:
 3. Create a desktop shortcut manually pointing at the main program in the install directory
 
 **Q: Does it work on another machine?**
-Yes. The tool writes no registry entries and depends on no machine-specific paths; `config.json` holds config portably — just copy the folder.
+Yes. The tool itself writes no registry entries (apart from the advanced Registry item you explicitly fill in) and depends on no machine-specific paths; `config.json` holds config portably — just copy the folder.
 
 ---
 
@@ -238,7 +238,7 @@ Running the tool creates `config.json` next to the entry program (or `packer.py`
 | Entry exe | `PyInstaller --onefile --windowed`, rebuilt via `构建入口exe.bat` |
 | Generated script | UTF-8 with BOM (required by Inno Setup) |
 
-The tool **writes no registry entries** (it only reads the registry to locate Inno Setup); every change lands in the output directory you chose.
+The tool itself **writes no registry entries** (it only reads the registry to locate Inno Setup; the generated installer also creates its own uninstall entry, and any advanced Registry item you explicitly fill in is written as configured); every change lands in the output directory you chose.
 
 ---
 

@@ -159,7 +159,7 @@ ADV_GROUPS = [
     ("Files 文件", [
         ("_extra_files", "额外要一起打包的文件或目录，多个用 | 分隔。上面选的程序/目录会自动包含", ""),
         ("_file_flags", "[Files] 附加标记。ignoreversion=安装时总是覆盖旧文件；recursesubdirs=递归子目录（选整个目录时自动加上）", "ignoreversion"),
-        ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；文件夹末尾加反斜杠（如 .git\\）。留空=不排除，默认排除 .git、node_modules、*.log", ".git\\,node_modules\\,*.log"),
+        ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；按 Inno Setup 规则，目录需写成 目录\\*（直接写 .git\\ 或 .git 会自动补成 .git\\*）。留空=不排除，默认排除 .git\\*、node_modules\\*、*.log", ".git\\*,node_modules\\*,*.log"),
     ]),
     ("Icons 快捷方式", [
         ("WorkingDir", "快捷方式的工作目录，程序从这里启动。留空={app}", "{app}"),
@@ -224,7 +224,8 @@ def output_base(cfg):
 # ---------------------------------------------------------------- 打包排除规则
 def parse_excludes(raw):
     """把用户填的排除规则拆成列表（支持逗号/分号/|/换行分隔）。
-    统一用反斜杠作目录分隔；不含通配符且不像文件的条目自动按目录处理（补尾部反斜杠）。"""
+    统一用反斜杠作目录分隔；Inno Setup 只认 目录\\* 才会排除目录内容，
+    所以不含通配符且不像文件的条目（包括以 \\ 结尾的）自动补成 目录\\*。"""
     items = []
     for item in re.split(r"[,;|\r\n]+", raw or ""):
         item = item.strip().strip('"')
@@ -232,15 +233,15 @@ def parse_excludes(raw):
             continue
         item = item.replace("/", "\\")
         base = item.rstrip("\\").split("\\")[-1]
-        # 无通配符、且去掉开头的点后没有扩展名 -> 视为目录，Inno Setup 要求目录规则以 \ 结尾
+        # 无通配符、且去掉开头的点后没有扩展名 -> 视为目录，补成 目录\*
         if not any(c in item for c in "*?") and "." not in base[1:]:
-            item = item.rstrip("\\") + "\\"
+            item = item.rstrip("\\") + "\\*"
         items.append(item)
     return items
 
 def _excludes_match(rel, patterns):
     """判断相对路径（相对打包根目录）是否命中排除规则。用于进度统计时与
-    Inno Setup 的 Excludes 保持口径一致。"""
+    Inno Setup 的 Excludes 保持口径一致（目录规则形如 目录\\*，按完整相对路径前缀匹配）。"""
     rel = rel.replace("/", "\\").strip("\\")
     if not rel:
         return False
@@ -248,20 +249,20 @@ def _excludes_match(rel, patterns):
     parts = rel_lower.split("\\")
     for pat in patterns:
         p = pat.lower()
-        if p.endswith("\\"):
+        if p.endswith("\\*") and len(p) > 2:
+            # 目录规则：Inno Setup 把 目录\* 视为 目录\ 下的所有内容（含子目录）
+            dpat = p[:-2]
+            if fnmatch.fnmatch(rel_lower, dpat):
+                return True
+            for idx in range(1, len(parts)):
+                if fnmatch.fnmatch("\\".join(parts[:idx]), dpat):
+                    return True
+        elif p.endswith("\\"):
+            # 兜底：未规范化成 目录\* 的旧规则也按目录处理
             dpat = p.rstrip("\\")
-            if not dpat:
-                continue
-            # 目录级规则：不含分隔符时匹配任意层级的同名目录；含分隔符时匹配目录前缀
-            if "\\" in dpat:
-                if rel_lower.startswith(dpat + "\\") or rel_lower == dpat:
-                    return True
-                for idx in range(1, len(parts)):
-                    if fnmatch.fnmatch("\\".join(parts[:idx]), dpat):
-                        return True
-            else:
-                if any(fnmatch.fnmatch(part, dpat) for part in parts[:-1]):
-                    return True
+            if dpat and (fnmatch.fnmatch(rel_lower, dpat)
+                         or rel_lower.startswith(dpat + "\\")):
+                return True
         else:
             if "\\" in p:
                 if fnmatch.fnmatch(rel_lower, p):
