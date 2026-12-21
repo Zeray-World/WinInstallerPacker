@@ -1,6 +1,11 @@
 @echo off
-rem 一键打包器启动脚本：优先用系统 Python (py)，双击即用
+chcp 65001 >nul
+rem 一键打包器启动脚本：优先启动已构建的入口 exe，否则用系统 Python 运行源码
 cd /d "%~dp0"
+if exist "%~dp0一键打包器.exe" (
+    start "" "%~dp0一键打包器.exe"
+    exit /b
+)
 where py >nul 2>nul
 if %errorlevel%==0 (
     start "" py packer.py
@@ -12,7 +17,7 @@ if %errorlevel%==0 (
     exit /b
 )
 echo.
-echo [错误] 没有找到 Python。请先安装 Python 3.8 或更高版本：
-echo        https://www.python.org/downloads/ （安装时勾选 Add to PATH）
-echo        或者直接使用打包好的「一键打包器.exe」。
+echo [错误] 没有找到「一键打包器.exe」和 Python。
+echo        请先双击「构建入口exe.bat」生成入口程序（需要 Python 3.8+ 与 PyInstaller），
+echo        或安装 Python：https://www.python.org/downloads/
 pause

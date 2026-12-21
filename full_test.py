@@ -159,6 +159,30 @@ s_extra = gen(make_cfg(TMP), adv_files)
 check("额外文件: 目录递归", 'Source: "%s\\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion' % src_dir in s_extra)
 check("额外文件: 单文件", 'Source: "%s\\单文件.txt"' % TMP in s_extra)
 
+# 排除规则（Excludes）
+check("目录模式默认 Excludes 写入脚本",
+      'Excludes: ".git\\,node_modules\\,*.log"' in s_dir)
+adv_noexcl = dict(ADV, _excludes="")
+check("清空排除规则则不写 Excludes", "Excludes:" not in gen(cfg_dir, adv_noexcl))
+check("parse_excludes 自动补目录反斜杠",
+      packer.parse_excludes(".git, node_modules, *.log") == [".git\\", "node_modules\\", "*.log"])
+excl_src = TMP / "排除测试"
+(excl_src / ".git" / "objects").mkdir(parents=True)
+(excl_src / "node_modules" / "pkg").mkdir(parents=True)
+(excl_src / "子目录" / "node_modules").mkdir(parents=True)
+(excl_src / "data").mkdir(parents=True)
+(excl_src / "app.exe").write_bytes(b"MZ")
+(excl_src / "data" / "a.dll").write_bytes(b"x")
+(excl_src / "debug.log").write_text("x")
+(excl_src / ".git" / "objects" / "blob").write_text("x")
+(excl_src / "node_modules" / "pkg" / "index.js").write_text("x")
+(excl_src / "子目录" / "node_modules" / "x.js").write_text("x")
+excl_cnt = packer.count_source_files(str(excl_src), ADV["_excludes"])
+check("排除文件数统计（扣除 .git/node_modules/*.log）", excl_cnt == 2, repr(excl_cnt))
+check("排除规则为空时统计全部文件",
+      packer.count_source_files(str(excl_src), "") == 6,
+      repr(packer.count_source_files(str(excl_src), "")))
+
 # 装完运行
 s_run = gen(make_cfg(TMP), dict(ADV, _run_after="开", _run_params="-test 1"))
 check("装完运行: [Run] 段+参数", "[Run]" in s_run and 'Parameters: "-test 1"' in s_run)

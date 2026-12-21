@@ -10,7 +10,7 @@
 ![Beginner friendly](https://img.shields.io/badge/beginner-friendly-brightgreen)
 ![One click](https://img.shields.io/badge/one--click-4%20steps-success)
 
-[中文](README.md) · **English**
+[中文使用说明](使用说明.md) · **English**
 
 ---
 
@@ -68,7 +68,8 @@ The proper way to build a Windows installer is to write an Inno Setup `.iss` scr
 | Item | Detail |
 |---|---|
 | Windows 7 or newer | Any Windows machine |
-| Python 3.8+ (system install) | `一键启动.bat` invokes it automatically |
+| Entry program `一键打包器.exe` | Double-click to run; `一键启动.bat` prefers it too |
+| Python 3.8+ (system install) | Only needed to rebuild the entry exe with `构建入口exe.bat` or run `packer.py` directly |
 | Inno Setup 6 / 7 | Auto-detected if installed; otherwise you're prompted to locate it or install it |
 
 > Download Inno Setup: <https://jrsoftware.org/isdl.php>
@@ -80,7 +81,7 @@ The proper way to build a Windows installer is to write an Inno Setup `.iss` scr
 
 ## Quick start (four steps)
 
-Double-click **`一键启动.bat`**, then:
+Double-click **`一键打包器.exe`** (build it with `构建入口exe.bat` if missing; `一键启动.bat` launches the exe first and falls back to Python), then:
 
 ### 1. What to package
 
@@ -88,7 +89,7 @@ Choose "单个程序" (single program) or "整个目录" (whole folder), then br
 
 > With `tkinterdnd2` installed you can also **drag files or folders onto the window**; without it everything still works — just browse instead.
 
-Choosing a whole folder reveals a **"主程序" (main program) field** that decides which exe the shortcut points to:
+Choosing a whole folder reveals a **"主程序" (main program) field** — this is the **entry exe** of the packaged app. Both the desktop/Start-menu shortcuts and the "run after install" option point to it:
 
 | Folder contents | Behavior |
 |---|---|
@@ -125,7 +126,7 @@ AppName-Version.exe
 After you start, a **progress bar and status line** appear above the log:
 
 - Shows the current stage (parse script → compress files → done), **live percentage**, and **elapsed time**
-- The compression percentage is computed from *files compressed / total files in source*, so **large projects show real progress** instead of appearing frozen
+- The compression percentage is computed from *files compressed / total files in source* (files matched by `_excludes` are deducted, and every chunk is counted — nothing is dropped between UI updates), so **large projects show real progress** instead of appearing frozen
 - On completion it reports "done, took X seconds"; builds exceeding 10 minutes abort with a message
 
 ### Uninstall entry
@@ -143,7 +144,7 @@ Click **"高级 ▾"** (advanced) at the bottom left to expand the full paramete
 | Tab | Contents |
 |---|---|
 | **Setup** | AppId, default install dir, privilege level, uninstallable or not, uninstall icon, wizard style |
-| **Files** | Extra files/folders to bundle, file flags |
+| **Files** | Extra files/folders to bundle, file flags, exclude patterns `_excludes` (defaults to `.git\`, `node_modules\`, `*.log`; comma/`|`/newline separated, wildcards supported, folders end with a backslash; empty = exclude nothing) |
 | **Icons** | Working directory, shortcut comment |
 | **Run** | Auto-run the main program after install, plus arguments |
 | **Languages** | Controlled by the installer-language selector above |
@@ -209,19 +210,20 @@ py full_test.py
 
 ```
 一键打包器/
-├── packer.py                   Main program (single file, includes the advanced parameter table and script generation)
+├── 一键打包器.exe               Entry program (built by 构建入口exe.bat; not tracked in git)
+├── packer.py                   Main program source (single file, includes the advanced parameter table and script generation)
 ├── full_test.py                Full functional test script
-├── 一键启动.bat                 Launcher (finds the system Python automatically)
+├── 构建入口exe.bat              Builds 一键打包器.exe from packer.py with PyInstaller
+├── 一键启动.bat                 Launcher (prefers 一键打包器.exe, falls back to system Python)
 ├── 使用说明.md                  Detailed Chinese manual
-├── README.md                   Chinese README
-├── README.en.md                This file
+├── README.md                   This file (English)
 └── innosetup-7.1.1-x64.exe     Inno Setup official installer (see note below)
 ```
 
 > **About `innosetup-7.1.1-x64.exe` (14 MB)**: this is the official Inno Setup offline installer, kept locally as a backup by the author.
 > **It is not in this repository** (too large). Get it from the official site: <https://jrsoftware.org/isdl.php>
 
-Running the tool creates `config.json`, which remembers the ISCC path and last output directory.
+Running the tool creates `config.json` next to the entry program (or `packer.py` when run from source), which remembers the ISCC path and last output directory.
 
 ---
 
@@ -232,7 +234,8 @@ Running the tool creates `config.json`, which remembers the ISCC path and last o
 | UI | tkinter (bundled with Python, nothing to install) |
 | Drag and drop | `tkinterdnd2` (**optional**; without it the hint switches to "click Browse") |
 | Compiler | Inno Setup's `ISCC.exe`, invoked via `subprocess` |
-| Config | `config.json` next to the script, portable |
+| Config | `config.json` next to the entry program/source, portable |
+| Entry exe | `PyInstaller --onefile --windowed`, rebuilt via `构建入口exe.bat` |
 | Generated script | UTF-8 with BOM (required by Inno Setup) |
 
 The tool **writes no registry entries** (it only reads the registry to locate Inno Setup); every change lands in the output directory you chose.

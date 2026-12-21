@@ -8,6 +8,7 @@
 适用于任何 Windows 机器（需要 Python 3.8+ 与 Inno Setup，或直接使用打包好的 exe）
 """
 
+import fnmatch
 import json
 import os
 import queue
@@ -158,6 +159,7 @@ ADV_GROUPS = [
     ("Files 文件", [
         ("_extra_files", "额外要一起打包的文件或目录，多个用 | 分隔。上面选的程序/目录会自动包含", ""),
         ("_file_flags", "[Files] 附加标记。ignoreversion=安装时总是覆盖旧文件；recursesubdirs=递归子目录（选整个目录时自动加上）", "ignoreversion"),
+        ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；文件夹末尾加反斜杠（如 .git\\）。留空=不排除，默认排除 .git、node_modules、*.log", ".git\\,node_modules\\,*.log"),
     ]),
     ("Icons 快捷方式", [
         ("WorkingDir", "快捷方式的工作目录，程序从这里启动。留空={app}", "{app}"),
@@ -218,6 +220,71 @@ def output_base(cfg):
     name = _sanitize_filename(cfg["name"].strip()) or "我的应用"
     version = _sanitize_filename(cfg["version"].strip()) or "1.0"
     return "%s-%s" % (name, version)
+
+# ---------------------------------------------------------------- 打包排除规则
+def parse_excludes(raw):
+    """把用户填的排除规则拆成列表（支持逗号/分号/|/换行分隔）。
+    统一用反斜杠作目录分隔；不含通配符且不像文件的条目自动按目录处理（补尾部反斜杠）。"""
+    items = []
+    for item in re.split(r"[,;|\r\n]+", raw or ""):
+        item = item.strip().strip('"')
+        if not item:
+            continue
+        item = item.replace("/", "\\")
+        base = item.rstrip("\\").split("\\")[-1]
+        # 无通配符、且去掉开头的点后没有扩展名 -> 视为目录，Inno Setup 要求目录规则以 \ 结尾
+        if not any(c in item for c in "*?") and "." not in base[1:]:
+            item = item.rstrip("\\") + "\\"
+        items.append(item)
+    return items
+
+def _excludes_match(rel, patterns):
+    """判断相对路径（相对打包根目录）是否命中排除规则。用于进度统计时与
+    Inno Setup 的 Excludes 保持口径一致。"""
+    rel = rel.replace("/", "\\").strip("\\")
+    if not rel:
+        return False
+    rel_lower = rel.lower()
+    parts = rel_lower.split("\\")
+    for pat in patterns:
+        p = pat.lower()
+        if p.endswith("\\"):
+            dpat = p.rstrip("\\")
+            if not dpat:
+                continue
+            # 目录级规则：不含分隔符时匹配任意层级的同名目录；含分隔符时匹配目录前缀
+            if "\\" in dpat:
+                if rel_lower.startswith(dpat + "\\") or rel_lower == dpat:
+                    return True
+                for idx in range(1, len(parts)):
+                    if fnmatch.fnmatch("\\".join(parts[:idx]), dpat):
+                        return True
+            else:
+                if any(fnmatch.fnmatch(part, dpat) for part in parts[:-1]):
+                    return True
+        else:
+            if "\\" in p:
+                if fnmatch.fnmatch(rel_lower, p):
+                    return True
+            elif fnmatch.fnmatch(parts[-1], p):
+                return True
+    return False
+
+def count_source_files(src, excludes_raw):
+    """统计目录中实际会被打进安装包的文件数（已扣除排除规则），用于压缩进度。"""
+    patterns = parse_excludes(excludes_raw)
+    total = 0
+    for root, dirs, files in os.walk(src):
+        rel_dir = os.path.relpath(root, src)
+        rel_dir = "" if rel_dir == "." else rel_dir
+        # 剪枝：已排除的目录不再深入
+        dirs[:] = [d for d in dirs
+                   if not _excludes_match(os.path.join(rel_dir, d) if rel_dir else d, patterns)]
+        for f in files:
+            rel = os.path.join(rel_dir, f) if rel_dir else f
+            if not _excludes_match(rel, patterns):
+                total += 1
+    return total
 
 
 def build_script(cfg, adv, inno_dir=None):
@@ -312,10 +379,12 @@ def build_script(cfg, adv, inno_dir=None):
         flags = [f.strip() for f in extra_flags.split() if f.strip()]
         if "ignoreversion" not in flags:
             flags.append("ignoreversion")
+    excludes = parse_excludes(a.get("_excludes", ""))
+    excludes_part = ('; Excludes: "%s"' % ",".join(excludes)) if excludes else ""
     if cfg["is_dir"]:
         flags += ["recursesubdirs", "createallsubdirs"]
-        lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: %s'
-                     % (cfg["src"], " ".join(flags)))
+        lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: %s%s'
+                     % (cfg["src"], " ".join(flags), excludes_part))
     else:
         lines.append('Source: "%s"; DestDir: "{app}"; Flags: %s'
                      % (cfg["src"], " ".join(flags)))
@@ -324,7 +393,8 @@ def build_script(cfg, adv, inno_dir=None):
         if not extra:
             continue
         if Path(extra).is_dir():
-            lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion' % extra)
+            lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion%s'
+                         % (extra, excludes_part))
         else:
             lines.append('Source: "%s"; DestDir: "{app}"; Flags: ignoreversion' % extra)
     lines.append("")
@@ -866,7 +936,7 @@ class App(tk.Tk):
             total_files = 1
             if cfg["is_dir"]:
                 try:
-                    total_files = sum(len(f) for _, _, f in os.walk(cfg["src"])) or 1
+                    total_files = count_source_files(cfg["src"], adv.get("_excludes", "")) or 1
                 except Exception:
                     total_files = 1
             proc = subprocess.Popen([self.iscc, str(iss)],
@@ -878,34 +948,42 @@ class App(tk.Tk):
             n_done = 0                          # 已压缩文件数
             last_ui = 0.0
             phase = "解析脚本"
+            buf = ""                            # 跨 chunk 的残行缓冲，避免行/计数被截断漏算
             try:
                 while True:
                     chunk = proc.stdout.read1(8192)
                     if not chunk:
                         break
                     text = chunk.decode("utf-8", "replace")
-                    out_tail.extend(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+                    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+                    out_tail.extend(norm.split("\n"))
                     if len(out_tail) > 400:
                         del out_tail[:-400]
+                    buf += norm
+                    lines = buf.split("\n")
+                    buf = lines.pop()
+                    # 每个 chunk 都完整统计（不放在节流里），进度条才不会漏计文件
+                    for line in lines:
+                        if "Compressing:" in line:
+                            n_done += 1
+                        if "Compressing" in line or "Creating setup files" in line:
+                            phase = "压缩文件"
+                        elif "Successful compile" in line:
+                            phase = "收尾"
+                        elif "Parsing" in line or "Reading" in line:
+                            phase = "解析脚本"
                     now = time.time()
                     if now - last_ui >= 0.5:    # 进度推送节流，每 0.5 秒最多一次
                         last_ui = now
-                        n_done += text.count("Compressing:")
-                        if "Compressing" in text or "Creating setup files" in text:
-                            phase = "压缩文件"
-                        elif "Successful compile" in text:
-                            phase = "收尾"
-                        elif "Parsing" in text or "Reading" in text:
-                            phase = "解析脚本"
                         if phase == "压缩文件" and total_files > 0:
-                            pct_val = min(98, 10 + int(88 * n_done / total_files))
+                            shown = min(n_done, total_files)
+                            pct_val = min(98, 10 + int(88 * shown / total_files))
                         elif phase == "收尾":
                             pct_val = 99
-                        elif phase == "解析脚本":
-                            pct_val = 5
                         else:
-                            pct_val = None
-                        self.ui(lambda p=pct_val, ph=phase, n=n_done, t=total_files:
+                            pct_val = 5
+                        shown_n = min(n_done, total_files)
+                        self.ui(lambda p=pct_val, ph=phase, n=shown_n, t=total_files:
                                 self.progress_update(ph, p, n, t))
             finally:
                 timer.cancel()
