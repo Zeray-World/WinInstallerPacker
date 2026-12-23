@@ -7,6 +7,7 @@ innosetup-*.exe
 # 打包产物
 *Setup*.exe
 *-v*.exe
+输出/
 # 入口 exe 是构建产物，由 构建入口exe.bat 生成
 一键打包器.exe
 

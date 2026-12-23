@@ -145,6 +145,13 @@ def find_iscc():
     return None
 
 # ---------------------------------------------------------------- 高级参数表
+# 「更新向导」默认不打包/不覆盖的用户数据（覆盖 Zeray-CardDock；其他程序可在高级面板改）
+DEFAULT_UPDATE_KEEP = (
+    "程序列表.json,设置.json,窗口设置.json,启动统计.json,程序图标.ico,"
+    "library\\*,icons\\*,backgrounds\\*,wallpapers\\*,audio\\*,backups\\*,"
+    "thumbnails\\*,.webview_data\\*,*.log"
+)
+
 # (参数名, 中文说明, 默认值)；默认值为 None 表示纯说明行
 ADV_GROUPS = [
     ("Setup 安装设置", [
@@ -160,6 +167,7 @@ ADV_GROUPS = [
         ("_extra_files", "额外要一起打包的文件或目录，多个用 | 分隔。上面选的程序/目录会自动包含", ""),
         ("_file_flags", "[Files] 附加标记。ignoreversion=安装时总是覆盖旧文件；recursesubdirs=递归子目录（选整个目录时自动加上）", "ignoreversion"),
         ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；按 Inno Setup 规则，目录需写成 目录\\*（直接写 .git\\ 或 .git 会自动补成 .git\\*）。留空=不排除，默认排除 .git\\*、node_modules\\*、*.log", ".git\\*,node_modules\\*,*.log"),
+        ("_update_keep", "「更新向导」模式下额外排除（不打包、不覆盖）的用户数据文件/目录，多个用逗号、| 或换行分隔。默认适用于 Zeray-CardDock；其他程序请改成它自己的数据文件名/目录（目录写成 目录\\*）", DEFAULT_UPDATE_KEEP),
     ]),
     ("Icons 快捷方式", [
         ("WorkingDir", "快捷方式的工作目录，程序从这里启动。留空={app}", "{app}"),
@@ -219,6 +227,8 @@ def output_base(cfg):
     否则名字含非法字符被净化后，两处算出的文件名会不一致导致误报失败。"""
     name = _sanitize_filename(cfg["name"].strip()) or "我的应用"
     version = _sanitize_filename(cfg["version"].strip()) or "1.0"
+    if cfg.get("update"):
+        return "%s-%s-更新向导" % (name, version)
     return "%s-%s" % (name, version)
 
 # ---------------------------------------------------------------- 打包排除规则
@@ -288,6 +298,17 @@ def count_source_files(src, excludes_raw):
     return total
 
 
+def effective_excludes(cfg, adv):
+    """实际生效的排除规则：普通模式就是 _excludes；更新向导模式再并入 _update_keep。
+    build_script 和打包进度统计必须共用同一份规则，否则进度分母会偏大/偏小。"""
+    raw = (adv.get("_excludes") or "").strip()
+    if cfg.get("update"):
+        keep = (adv.get("_update_keep") or "").strip()
+        if keep:
+            raw = (raw.rstrip(",;| \r\n") + "," if raw else "") + keep
+    return raw
+
+
 def build_script(cfg, adv, inno_dir=None):
     """根据简单模式 + 高级面板的值生成 .iss 脚本文本。返回 (脚本, 警告列表)"""
     warnings = []
@@ -295,6 +316,7 @@ def build_script(cfg, adv, inno_dir=None):
     version = _sanitize_filename(cfg["version"].strip()) or "1.0"
     publisher = cfg["publisher"].strip()
     compress = COMPRESSION_MAP.get(cfg["compress"], "lzma2")
+    update_mode = bool(cfg.get("update"))
 
     a = {k: v for k, v in adv.items()}
 
@@ -304,6 +326,8 @@ def build_script(cfg, adv, inno_dir=None):
     uninstallable = a.get("Uninstallable", "yes").strip() or "yes"
     wizard_style = a.get("WizardStyle", "modern").strip() or "modern"
     close_apps = a.get("CloseApplications", "yes").strip() or "yes"
+    if update_mode:
+        close_apps = "yes"   # 更新时正在运行的程序必须能自动关闭，否则文件被占用替换失败
 
     icon = cfg["icon"].strip()
     icon = a.get("SetupIconFile", "").strip() or icon
@@ -317,9 +341,18 @@ def build_script(cfg, adv, inno_dir=None):
     if publisher:
         lines.append('AppPublisher=%s' % publisher)
     lines.append('DefaultDirName=%s' % default_dir)
-    lines.append('DisableDirPage=%s' % ("no" if cfg["dirpage"] else "yes"))
+    if update_mode and cfg["dirpage"]:
+        # 更新向导：老用户自动沿用原安装目录并跳过目录选择页；新用户仍显示（等同安装向导）
+        lines.append('DisableDirPage=auto')
+    else:
+        lines.append('DisableDirPage=%s' % ("no" if cfg["dirpage"] else "yes"))
     lines.append('DisableProgramGroupPage=yes')
     lines.append('PrivilegesRequired=%s' % privileges)
+    if update_mode:
+        # 更新时沿用原安装目录、程序组和快捷方式任务选择，避免装出第二份
+        lines.append('UsePreviousAppDir=yes')
+        lines.append('UsePreviousGroup=yes')
+        lines.append('UsePreviousTasks=yes')
     lines.append('Compression=%s' % compress)
     arch = cfg.get("arch", "跟随系统（推荐）")
     if arch == "64 位":
@@ -365,6 +398,21 @@ def build_script(cfg, adv, inno_dir=None):
         lines.append('Name: "chinese"; MessagesFile: "compiler:Languages\\ChineseSimplified.isl"')
     lines.append("")
 
+    # 更新向导的标题 / 欢迎文案（新老用户统一走这个向导；老用户会在欢迎页看到数据保留说明）
+    if update_mode:
+        lines.append("[Messages]")
+        if lang == "English":
+            lines.append('SetupWindowTitle=Update Wizard - %1')
+            lines.append('WelcomeLabel1=Welcome to the [name] Update Wizard')
+            lines.append('WelcomeLabel2=This wizard will update [name/ver] to the latest version.%n%nExisting users: the previous installation folder is reused and all personal data (cards, settings, icons, backgrounds, audio, backups...) is kept untouched.%nNew users: this works like the normal installer and sets up a fresh copy.%n%nClick Next to continue, or Cancel to exit.')
+            lines.append('FinishedHeadingLabel=Completing the [name] Update Wizard')
+        else:
+            lines.append('SetupWindowTitle=更新向导 - %1')
+            lines.append('WelcomeLabel1=欢迎使用 [name] 更新向导')
+            lines.append('WelcomeLabel2=本向导将把 [name/ver] 更新到最新版本。%n%n老用户：自动沿用原安装目录，并保留全部个人数据（卡片、设置、图标、背景、音频、备份等），不会覆盖或删除。%n新用户：按安装向导完成全新安装。%n%n点击“下一步”继续，或点击“取消”退出。')
+            lines.append('FinishedHeadingLabel=完成 [name] 更新向导')
+        lines.append("")
+
     # 快捷方式任务（无主程序 exe 时不生成，避免出现无效勾选框）
     if cfg.get("exe_name") and (cfg["desktop"] or cfg["startmenu"]):
         lines.append("[Tasks]")
@@ -380,7 +428,7 @@ def build_script(cfg, adv, inno_dir=None):
         flags = [f.strip() for f in extra_flags.split() if f.strip()]
         if "ignoreversion" not in flags:
             flags.append("ignoreversion")
-    excludes = parse_excludes(a.get("_excludes", ""))
+    excludes = parse_excludes(effective_excludes(cfg, a))
     excludes_part = ('; Excludes: "%s"' % ",".join(excludes)) if excludes else ""
     if cfg["is_dir"]:
         flags += ["recursesubdirs", "createallsubdirs"]
@@ -468,6 +516,7 @@ class App(tk.Tk):
         self.v_desktop = tk.BooleanVar(value=True)
         self.v_startmenu = tk.BooleanVar(value=True)
         self.v_dirpage = tk.BooleanVar(value=True)
+        self.v_update = tk.BooleanVar(value=False)   # 更新向导模式：保留用户数据 + 老用户原位更新
         self.v_compress = tk.StringVar(value="均衡")
         self.v_arch = tk.StringVar(value="跟随系统（推荐）")
         self.v_lang = tk.StringVar(value="简体中文")
@@ -559,7 +608,8 @@ class App(tk.Tk):
         checks = ttk.Frame(s3); checks.pack(fill="x", padx=6, pady=(6, 2))
         for txt, var in (("桌面快捷方式", self.v_desktop),
                          ("开始菜单快捷方式", self.v_startmenu),
-                         ("允许用户自选安装目录", self.v_dirpage)):
+                         ("允许用户自选安装目录", self.v_dirpage),
+                         ("更新向导（老用户原位更新并保留用户数据）", self.v_update)):
             ttk.Checkbutton(checks, text=txt, variable=var).pack(side="left", padx=(0, 14))
         opts = ttk.Frame(s3); opts.pack(fill="x", padx=6, pady=(0, 6))
         ttk.Label(opts, text="压缩级别").pack(side="left")
@@ -572,8 +622,10 @@ class App(tk.Tk):
         ttk.Combobox(opts, textvariable=self.v_lang, state="readonly", width=12,
                      values=["简体中文", "English", "多语言"]).pack(side="left", padx=4)
         ttk.Label(s3, text="位数说明：跟随系统=64 位系统装进 64 位目录、32 位系统装进 32 位目录；"
-                           "64 位=只允许装在 64 位系统；32 位=总是装进 32 位目录",
-                  foreground="#888", font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=6, pady=(0, 4))
+                           "64 位=只允许装在 64 位系统；32 位=总是装进 32 位目录。"
+                           "更新向导=同 AppId 原位更新、自动排除用户数据（高级 → Files 的 _update_keep），新用户等同安装",
+                  foreground="#888", font=("Microsoft YaHei UI", 8), wraplength=670,
+                  justify="left").pack(anchor="w", padx=6, pady=(0, 4))
 
         # 4 · 输出目录
         s4 = ttk.Labelframe(main, text=" 4 · 输出目录 ")
@@ -892,7 +944,7 @@ class App(tk.Tk):
                    publisher=self.v_publisher.get().strip(), src=src, is_dir=is_dir,
                    exe_name=exe_name, icon=self.v_icon.get().strip(), out=out,
                    desktop=self.v_desktop.get(), startmenu=self.v_startmenu.get(),
-                   dirpage=self.v_dirpage.get(),
+                   dirpage=self.v_dirpage.get(), update=self.v_update.get(),
                    compress=self.v_compress.get(), lang=self.v_lang.get(),
                    arch=self.v_arch.get())
         adv = {k: v.get() for k, v in self.adv_vars.items()}
@@ -937,7 +989,7 @@ class App(tk.Tk):
             total_files = 1
             if cfg["is_dir"]:
                 try:
-                    total_files = count_source_files(cfg["src"], adv.get("_excludes", "")) or 1
+                    total_files = count_source_files(cfg["src"], effective_excludes(cfg, adv)) or 1
                 except Exception:
                     total_files = 1
             proc = subprocess.Popen([self.iscc, str(iss)],
@@ -1057,7 +1109,7 @@ class App(tk.Tk):
                    publisher=self.v_publisher.get().strip(), src=src, is_dir=is_dir,
                    exe_name=exe_name, icon=self.v_icon.get().strip(), out=out,
                    desktop=self.v_desktop.get(), startmenu=self.v_startmenu.get(),
-                   dirpage=self.v_dirpage.get(),
+                   dirpage=self.v_dirpage.get(), update=self.v_update.get(),
                    compress=self.v_compress.get(), lang=self.v_lang.get(),
                    arch=self.v_arch.get())
         adv = {k: v.get() for k, v in self.adv_vars.items()}
@@ -1134,6 +1186,21 @@ def selftest():
                compress="均衡", lang="简体中文",
                arch="跟随系统（推荐）")
     adv = {k: v for _, rows in ADV_GROUPS for k, _d, v in rows if k is not None}
+    # 更新向导模式自测
+    s_up = build_script(dict(cfg, update=True), adv, inno_dir=str(Path(iscc).parent))[0]
+    ok_up = (
+        "UsePreviousAppDir=yes" in s_up
+        and "UsePreviousTasks=yes" in s_up
+        and "DisableDirPage=auto" in s_up
+        and "更新向导" in s_up
+        and output_base(dict(cfg, update=True)).endswith("-更新向导")
+        and "程序列表.json" in s_up
+    )
+    if ok_up:
+        print("[OK] 更新向导模式脚本生成")
+    else:
+        print("[FAIL] 更新向导模式脚本生成")
+        return 1
     script, warnings = build_script(cfg, adv, inno_dir=str(Path(iscc).parent))
     for w in warnings:
         print("[WARN]", w)
