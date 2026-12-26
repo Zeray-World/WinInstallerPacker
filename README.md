@@ -247,3 +247,15 @@ The tool itself **writes no registry entries** (it only reads the registry to lo
 [MIT License](LICENSE)
 
 Free to use, modify, and distribute.
+
+## 关于「一键更新向导」相关文件（作者自用说明）
+
+如果你在本地的工具目录里看到了 `一键生成更新向导.py`、`实测更新向导.py` 这类「一键更新向导」相关脚本，请不要动它们。它们是专门给作者的另一个项目（Zeray-CardDock）打包用的文件，作者专门放在这里方便自己使用。
+
+如果你在 GitHub 仓库里没有看到它们，说明作者已经成功排除了它们、没有把这几个自用脚本上传到 GitHub。
+
+---
+
+## Note: local-only update-wizard scripts
+
+If you see update-wizard helper scripts (such as `一键生成更新向导.py` / `实测更新向导.py`) in your local copy, please leave them alone — they are only used by the author to package another project locally. If you do **not** see them in this GitHub repository, that means they were successfully excluded from the repository.
