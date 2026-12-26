@@ -161,7 +161,7 @@ check("额外文件: 单文件", 'Source: "%s\\单文件.txt"' % TMP in s_extra)
 
 # 排除规则（Excludes）
 check("目录模式默认 Excludes 写入脚本",
-      'Excludes: ".git\\*,node_modules\\*,*.log"' in s_dir)
+      'Excludes: ".git\\*,node_modules\\*,__pycache__\\*,*.log"' in s_dir)
 adv_noexcl = dict(ADV, _excludes="")
 check("清空排除规则则不写 Excludes", "Excludes:" not in gen(cfg_dir, adv_noexcl))
 check("parse_excludes 目录补成 目录\\*",

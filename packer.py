@@ -149,7 +149,7 @@ def find_iscc():
 DEFAULT_UPDATE_KEEP = (
     "程序列表.json,设置.json,窗口设置.json,启动统计.json,程序图标.ico,"
     "library\\*,icons\\*,backgrounds\\*,wallpapers\\*,audio\\*,backups\\*,"
-    "thumbnails\\*,.webview_data\\*,*.log"
+    "thumbnails\\*,.webview_data\\*,.webview_data_fallback\\*,*.log"
 )
 
 # (参数名, 中文说明, 默认值)；默认值为 None 表示纯说明行
@@ -166,7 +166,7 @@ ADV_GROUPS = [
     ("Files 文件", [
         ("_extra_files", "额外要一起打包的文件或目录，多个用 | 分隔。上面选的程序/目录会自动包含", ""),
         ("_file_flags", "[Files] 附加标记。ignoreversion=安装时总是覆盖旧文件；recursesubdirs=递归子目录（选整个目录时自动加上）", "ignoreversion"),
-        ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；按 Inno Setup 规则，目录需写成 目录\\*（直接写 .git\\ 或 .git 会自动补成 .git\\*）。留空=不排除，默认排除 .git\\*、node_modules\\*、*.log", ".git\\*,node_modules\\*,*.log"),
+        ("_excludes", "打包目录时要排除的文件/文件夹，多个用逗号、| 或换行分隔，支持 * ? 通配符；按 Inno Setup 规则，目录需写成 目录\\*（直接写 .git\\ 或 .git 会自动补成 .git\\*）。留空=不排除，默认排除 .git\\*、node_modules\\*、__pycache__\\*、*.log", ".git\\*,node_modules\\*,__pycache__\\*,*.log"),
         ("_update_keep", "「更新向导」模式下额外排除（不打包、不覆盖）的用户数据文件/目录，多个用逗号、| 或换行分隔。默认适用于 Zeray-CardDock；其他程序请改成它自己的数据文件名/目录（目录写成 目录\\*）", DEFAULT_UPDATE_KEEP),
     ]),
     ("Icons 快捷方式", [
@@ -198,10 +198,13 @@ def resolve_main_exe(src, is_dir, chosen=""):
     chosen = (chosen or "").strip().strip('"')
     if chosen:
         p = Path(chosen)
+        if not p.is_absolute():
+            p = Path(src) / p
+        p = p.resolve()
         if p.suffix.lower() != ".exe" or not p.is_file():
             return None, "主程序必须是目录里实际存在的 .exe 文件：\n%s" % chosen
         try:
-            rel = p.relative_to(src)
+            rel = p.relative_to(Path(src).resolve())
         except ValueError:
             return None, "主程序必须位于打包目录内。"
         return str(rel), None
@@ -237,7 +240,7 @@ def parse_excludes(raw):
     统一用反斜杠作目录分隔；Inno Setup 只认 目录\\* 才会排除目录内容，
     所以不含通配符且不像文件的条目（包括以 \\ 结尾的）自动补成 目录\\*。"""
     items = []
-    for item in re.split(r"[,;|\r\n]+", raw or ""):
+    for item in re.split(r"[,，;；|\r\n]+", raw or ""):
         item = item.strip().strip('"')
         if not item:
             continue
@@ -260,24 +263,28 @@ def _excludes_match(rel, patterns):
     for pat in patterns:
         p = pat.lower()
         if p.endswith("\\*") and len(p) > 2:
-            # 目录规则：Inno Setup 把 目录\* 视为 目录\ 下的所有内容（含子目录）
+            # 目录规则：Inno Setup 把 目录\* 视为任意层级同名目录\ 下的所有内容（含子目录）
+            # 既匹配文件相对路径，也兼容 count_source_files 剪枝时传入的目录相对路径
             dpat = p[:-2]
-            if fnmatch.fnmatch(rel_lower, dpat):
+            if any(fnmatch.fnmatch("\\".join(parts[start:]), dpat)
+                   or fnmatch.fnmatch("\\".join(parts[start:]), p)
+                   for start in range(len(parts))):
                 return True
-            for idx in range(1, len(parts)):
-                if fnmatch.fnmatch("\\".join(parts[:idx]), dpat):
-                    return True
         elif p.endswith("\\"):
             # 兜底：未规范化成 目录\* 的旧规则也按目录处理
             dpat = p.rstrip("\\")
             if dpat and (fnmatch.fnmatch(rel_lower, dpat)
                          or rel_lower.startswith(dpat + "\\")):
                 return True
+        elif "\\" in p:
+            # 与 Inno Excludes 一致：带目录分隔符的规则除了从根目录匹配，
+            # 也会匹配任意一级子目录下的同名路径
+            if fnmatch.fnmatch(rel_lower, p) or any(
+                    fnmatch.fnmatch("\\".join(parts[start:]), p)
+                    for start in range(1, len(parts))):
+                return True
         else:
-            if "\\" in p:
-                if fnmatch.fnmatch(rel_lower, p):
-                    return True
-            elif fnmatch.fnmatch(parts[-1], p):
+            if fnmatch.fnmatch(parts[-1], p):
                 return True
     return False
 
@@ -331,6 +338,9 @@ def build_script(cfg, adv, inno_dir=None):
 
     icon = cfg["icon"].strip()
     icon = a.get("SetupIconFile", "").strip() or icon
+    if icon:
+        # .iss 生成在临时目录，相对路径的图标必须先转绝对路径，否则 ISCC 找不到文件
+        icon = _abspath(icon)
 
     lines = []
     lines.append("; 由「一键打包器」自动生成，可直接用 Inno Setup 打开修改")
@@ -441,6 +451,7 @@ def build_script(cfg, adv, inno_dir=None):
         extra = extra.strip()
         if not extra:
             continue
+        extra = _abspath(extra)
         if Path(extra).is_dir():
             lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion%s'
                          % (extra, excludes_part))
@@ -452,14 +463,13 @@ def build_script(cfg, adv, inno_dir=None):
     icon_rows = []
     workdir = a.get("WorkingDir", "{app}").strip() or "{app}"
     comment = a.get("_icon_comment", "").strip()
-    comment_part = ('; Comment: "%s"' % comment) if comment else ""
+    comment_part = ('; Comment: "%s"' % comment.replace('"', '""')) if comment else ""
     if cfg.get("exe_name") and (cfg["desktop"] or cfg["startmenu"]):
         if cfg["desktop"]:
             icon_rows.append('Name: "{autodesktop}\\%s"; Filename: "{app}\\%s"; Tasks: desktopicon; WorkingDir: %s%s'
                              % (name, cfg["exe_name"], workdir, comment_part))
         if cfg["startmenu"]:
-            icon_rows.append('Name: "{autoprograms}\\%s"; Filename: "{app}\\%s"; WorkingDir: %s%s'
-                             % (name, cfg["exe_name"], workdir, comment_part))
+            # 只用 {group}（开始菜单程序组）：同时写 {autoprograms} 会在开始菜单根和子文件夹各建一个同名快捷方式
             icon_rows.append('Name: "{group}\\%s"; Filename: "{app}\\%s"; WorkingDir: %s%s'
                              % (name, cfg["exe_name"], workdir, comment_part))
     if icon_rows:
@@ -472,7 +482,7 @@ def build_script(cfg, adv, inno_dir=None):
         params = a.get("_run_params", "").strip()
         lines.append("[Run]")
         lines.append('Filename: "{app}\\%s"; Description: "运行 %s"; Flags: nowait postinstall skipifsilent%s'
-                     % (cfg["exe_name"], name, (' Parameters: "%s"' % params) if params else ""))
+                     % (cfg["exe_name"], name, ('; Parameters: "%s"' % params.replace('"', '""')) if params else ""))
         lines.append("")
 
     # 注册表
@@ -485,7 +495,7 @@ def build_script(cfg, adv, inno_dir=None):
         if subkey:
             lines.append("[Registry]")
             lines.append('Root: %s; Subkey: "%s"; ValueType: %s; ValueName: "%s"; ValueData: "%s"; Flags: uninsdeletevalue'
-                         % (root, subkey, vtype, vname, reg_data))
+                         % (root, subkey.replace('"', '""'), vtype, vname.replace('"', '""'), reg_data.replace('"', '""')))
             lines.append("")
 
     return "\n".join(lines) + "\n", warnings
@@ -1072,8 +1082,8 @@ class App(tk.Tk):
                 self.ui(lambda: messagebox.showerror("打包失败", brief))
         except Exception as e:
             self.ui(lambda: self.progress_done(False))
-            self.ui(lambda: self.log_write("✗ 出错：" + str(e)))
-            self.ui(lambda: messagebox.showerror("出错", str(e)))
+            self.ui(lambda msg=str(e): self.log_write("✗ 出错：" + msg))
+            self.ui(lambda msg=str(e): messagebox.showerror("出错", msg))
         finally:
             self._packing = False
             try:
