@@ -189,10 +189,11 @@ ADV_GROUPS = [
     ]),
 ]
 
-def resolve_main_exe(src, is_dir, chosen=""):
+def resolve_main_exe(src, is_dir, chosen="", need_exe=True):
     """目录模式下确定主程序 exe。
     返回 (exe_rel, problem)：exe_rel 是相对打包目录的路径（如 "app.exe" 或 "bin\\app.exe"），
-    没有可用主程序时为 None；problem 是需要弹窗提示的说明文字（仅 GUI 校验用）。"""
+    没有可用主程序时为 None；problem 是需要弹窗提示的说明文字（仅 GUI 校验用）。
+    need_exe=False（快捷方式与安装后运行都关闭）时，无 exe 目录不视为错误。"""
     if not is_dir:
         return Path(src).name, None
     chosen = (chosen or "").strip().strip('"')
@@ -208,6 +209,8 @@ def resolve_main_exe(src, is_dir, chosen=""):
         except ValueError:
             return None, "主程序必须位于打包目录内。"
         return str(rel), None
+    if not need_exe:
+        return None, None
     exes = sorted(Path(src).glob("*.exe"))
     if len(exes) == 1:
         return str(exes[0].relative_to(src)), None
@@ -327,6 +330,15 @@ def build_script(cfg, adv, inno_dir=None):
 
     a = {k: v for k, v in adv.items()}
 
+    excludes = parse_excludes(effective_excludes(cfg, a))
+    # 主程序若被排除规则排除，就不会出现在 {app} 下；所有指向它的快捷方式/运行项都不应生成
+    exe_name = cfg.get("exe_name") or ""
+    if exe_name and _excludes_match(exe_name, excludes):
+        warnings.append(
+            "主程序 %s 被排除规则（%s）排除，不会打进安装包；已跳过指向它的快捷方式、安装后运行和卸载图标。"
+            % (exe_name, ",".join(excludes)))
+        exe_name = ""
+
     app_id = a.get("AppId", "").strip() or name
     default_dir = a.get("DefaultDirName", "").strip() or "{autopf}\\%s" % name
     privileges = a.get("PrivilegesRequired", "lowest").strip() or "lowest"
@@ -376,9 +388,9 @@ def build_script(cfg, adv, inno_dir=None):
     lines.append('UninstallDisplayName=%s' % name)
     if uninstallable.lower() == "no":
         lines.append('Uninstallable=no')
-    elif cfg.get("exe_name"):
+    elif exe_name:
         disp_icon = a.get("UninstallDisplayIcon", "").strip()
-        lines.append('UninstallDisplayIcon=%s' % (disp_icon or '{app}\\%s' % cfg["exe_name"]))
+        lines.append('UninstallDisplayIcon=%s' % (disp_icon or '{app}\\%s' % exe_name))
     if icon:
         lines.append('SetupIconFile=%s' % icon)
     lines.append('OutputDir=%s' % cfg["out"])
@@ -424,7 +436,7 @@ def build_script(cfg, adv, inno_dir=None):
         lines.append("")
 
     # 快捷方式任务（无主程序 exe 时不生成，避免出现无效勾选框）
-    if cfg.get("exe_name") and (cfg["desktop"] or cfg["startmenu"]):
+    if exe_name and (cfg["desktop"] or cfg["startmenu"]):
         lines.append("[Tasks]")
         if cfg["desktop"]:
             lines.append('Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"')
@@ -438,7 +450,7 @@ def build_script(cfg, adv, inno_dir=None):
         flags = [f.strip() for f in extra_flags.split() if f.strip()]
         if "ignoreversion" not in flags:
             flags.append("ignoreversion")
-    excludes = parse_excludes(effective_excludes(cfg, a))
+    # excludes 已在上方统一计算并用于主程序排除检查
     excludes_part = ('; Excludes: "%s"' % ",".join(excludes)) if excludes else ""
     if cfg["is_dir"]:
         flags += ["recursesubdirs", "createallsubdirs"]
@@ -464,25 +476,25 @@ def build_script(cfg, adv, inno_dir=None):
     workdir = a.get("WorkingDir", "{app}").strip() or "{app}"
     comment = a.get("_icon_comment", "").strip()
     comment_part = ('; Comment: "%s"' % comment.replace('"', '""')) if comment else ""
-    if cfg.get("exe_name") and (cfg["desktop"] or cfg["startmenu"]):
+    if exe_name and (cfg["desktop"] or cfg["startmenu"]):
         if cfg["desktop"]:
             icon_rows.append('Name: "{autodesktop}\\%s"; Filename: "{app}\\%s"; Tasks: desktopicon; WorkingDir: %s%s'
-                             % (name, cfg["exe_name"], workdir, comment_part))
+                             % (name, exe_name, workdir, comment_part))
         if cfg["startmenu"]:
             # 只用 {group}（开始菜单程序组）：同时写 {autoprograms} 会在开始菜单根和子文件夹各建一个同名快捷方式
             icon_rows.append('Name: "{group}\\%s"; Filename: "{app}\\%s"; WorkingDir: %s%s'
-                             % (name, cfg["exe_name"], workdir, comment_part))
+                             % (name, exe_name, workdir, comment_part))
     if icon_rows:
         lines.append("[Icons]")
         lines.extend(icon_rows)
         lines.append("")
 
     # 安装后运行
-    if cfg.get("exe_name") and a.get("_run_after", "关").strip().lower() in ("开", "on", "yes"):
+    if exe_name and a.get("_run_after", "关").strip().lower() in ("开", "on", "yes"):
         params = a.get("_run_params", "").strip()
         lines.append("[Run]")
         lines.append('Filename: "{app}\\%s"; Description: "运行 %s"; Flags: nowait postinstall skipifsilent%s'
-                     % (cfg["exe_name"], name, ('; Parameters: "%s"' % params.replace('"', '""')) if params else ""))
+                     % (exe_name, name, ('; Parameters: "%s"' % params.replace('"', '""')) if params else ""))
         lines.append("")
 
     # 注册表
@@ -946,18 +958,23 @@ class App(tk.Tk):
                     return None
             except ValueError:
                 pass  # 输出目录不在打包目录内，正常
-        exe_name, problem = resolve_main_exe(src, is_dir, self.v_main_exe.get())
+        # 先读取快捷方式与安装后运行开关：全都关闭时纯数据目录无需主程序 exe
+        desktop = self.v_desktop.get()
+        startmenu = self.v_startmenu.get()
+        adv = {k: v.get() for k, v in self.adv_vars.items()}
+        run_after = adv.get("_run_after", "关").strip().lower() in ("开", "on", "yes")
+        need_exe = bool(desktop or startmenu or run_after)
+        exe_name, problem = resolve_main_exe(src, is_dir, self.v_main_exe.get(), need_exe=need_exe)
         if problem:
             messagebox.showwarning("需要选择主程序", problem)
             return None
         cfg = dict(name=name, version=self.v_version.get().strip(),
                    publisher=self.v_publisher.get().strip(), src=src, is_dir=is_dir,
                    exe_name=exe_name, icon=self.v_icon.get().strip(), out=out,
-                   desktop=self.v_desktop.get(), startmenu=self.v_startmenu.get(),
+                   desktop=desktop, startmenu=startmenu,
                    dirpage=self.v_dirpage.get(), update=self.v_update.get(),
                    compress=self.v_compress.get(), lang=self.v_lang.get(),
                    arch=self.v_arch.get())
-        adv = {k: v.get() for k, v in self.adv_vars.items()}
         return cfg, adv
 
     # ---------------- 打包
