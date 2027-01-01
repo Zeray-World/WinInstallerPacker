@@ -131,9 +131,15 @@ def find_iscc():
                     except OSError:
                         continue
                     try:
-                        disp = str(sk.GetValue("DisplayName") or "")
+                        try:
+                            disp = str(winreg.QueryValueEx(sk, "DisplayName")[0] or "")
+                        except OSError:
+                            disp = ""
                         if "inno setup" in disp.lower():
-                            loc = str(sk.GetValue("InstallLocation") or "")
+                            try:
+                                loc = str(winreg.QueryValueEx(sk, "InstallLocation")[0] or "")
+                            except OSError:
+                                loc = ""
                             if loc:
                                 cand = Path(loc) / "ISCC.exe"
                                 if cand.is_file():
@@ -468,6 +474,12 @@ def build_script(cfg, adv, inno_dir=None):
             lines.append('Source: "%s\\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion%s'
                          % (extra, excludes_part))
         else:
+            # 额外单文件落到 {app} 根目录，同样受排除/更新保留规则约束，避免把 设置.json 等打进去覆盖老用户数据
+            extra_name = os.path.basename(extra)
+            if _excludes_match(extra_name, excludes):
+                warnings.append(
+                    "额外单文件 %s 命中排除/保留规则，已不打包以避免覆盖现有文件。" % extra)
+                continue
             lines.append('Source: "%s"; DestDir: "{app}"; Flags: ignoreversion' % extra)
     lines.append("")
 

@@ -9,6 +9,7 @@ import subprocess
 import time
 import winreg
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import packer
@@ -55,6 +56,61 @@ ADV = adv_defaults()
 # ============ 1. 编译器检测 ============
 section("1. 编译器检测")
 check("find_iscc 找到 ISCC", ISCC is not None, str(ISCC))
+
+# 注册表卸载项兜底：PyHKEY 没有 GetValue，必须用 winreg.QueryValueEx，且缺值子键不应中断扫描
+reg_tmp = TMP / "inno_reg"
+(reg_tmp / "good").mkdir(parents=True)
+fake_iscc = reg_tmp / "good" / "ISCC.exe"
+fake_iscc.write_bytes(b"MZ")
+closed_keys = []
+
+
+class FakeRootKey:
+    def Close(self):
+        closed_keys.append("root")
+
+
+class FakeSubKey:
+    def __init__(self, tag):
+        self.tag = tag
+
+    def Close(self):
+        closed_keys.append(self.tag)
+        # 故意不提供 GetValue：若代码调用 sk.GetValue 会抛 AttributeError 使测试失败
+
+
+def _reg_open_ex(hive, sub_path, a, access):
+    if sub_path == r"SOFTWARE\JR\Inno Setup":
+        raise OSError(2, "skip JR key")
+    return FakeRootKey()
+
+
+def _reg_enum_key(key, idx):
+    if isinstance(key, FakeRootKey) and idx in (0, 1):
+        return ("broken_inno", "good_inno")[idx]
+    raise OSError(259, "no more items")
+
+
+def _reg_query(sk, name):
+    if sk.tag == "broken_inno" and name == "DisplayName":
+        return ("Inno Setup 6 broken", winreg.REG_SZ)
+    if sk.tag == "good_inno" and name == "DisplayName":
+        return ("Inno Setup 6", winreg.REG_SZ)
+    if sk.tag == "good_inno" and name == "InstallLocation":
+        return (str(fake_iscc.parent), winreg.REG_SZ)
+    raise OSError(2, "value missing")
+
+
+with patch.object(packer, "load_config", return_value={}), \
+     patch.object(packer.winreg, "OpenKeyEx", side_effect=_reg_open_ex), \
+     patch.object(packer.winreg, "EnumKey", side_effect=_reg_enum_key), \
+     patch.object(packer.winreg, "OpenKey", side_effect=lambda key, sub: FakeSubKey(sub)), \
+     patch.object(packer.winreg, "QueryValueEx", side_effect=_reg_query), \
+     patch.object(packer.Path, "is_file", lambda self: Path(self) == fake_iscc):
+    found_reg_iscc = packer.find_iscc()
+check("find_iscc 注册表兜底用 QueryValueEx 且容忍缺失值/无 sk.GetValue",
+      found_reg_iscc == str(fake_iscc) and "broken_inno" in closed_keys,
+      "found=%r closed=%r" % (found_reg_iscc, closed_keys))
 
 # ============ 2. build_script 脚本生成各分支 ============
 section("2. 脚本生成（纯文本，不编译）")
@@ -208,6 +264,24 @@ check("名字净化后仍合法编译名", '"' not in s_dirty.split("OutputBaseF
 # 无主程序
 s_noexe = packer.build_script(make_cfg(TMP, exe_name=None), dict(ADV), inno_dir=INNO_DIR)[0]
 check("无主程序: 无 [Icons]/[Tasks]/[Run]/卸载图标", all(x not in s_noexe for x in ("[Icons]", "[Tasks]", "[Run]", "UninstallDisplayIcon")))
+
+# 额外单文件与保留/排除规则一致
+keep_json = TMP / "设置.json"
+keep_json.write_text('{"a":1}', encoding="utf-8")
+adv_uk = dict(ADV, _extra_files=str(keep_json), _update_keep=packer.DEFAULT_UPDATE_KEEP)
+s_uk, w_uk = packer.build_script(
+    make_cfg(TMP, is_dir=True, src=str(TMP / "目录 源"), update=True), adv_uk, inno_dir=INNO_DIR)
+check("更新向导: 额外单文件命中默认保留项不生成 Source 且有警告",
+      ('Source: "%s"' % keep_json) not in s_uk and any("设置.json" in w for w in w_uk), repr(w_uk))
+s_uk_off = gen(make_cfg(TMP, is_dir=True, src=str(TMP / "目录 源"), update=False),
+               dict(ADV, _extra_files=str(keep_json), _update_keep=packer.DEFAULT_UPDATE_KEEP))
+check("普通模式: 更新保留项不影响额外单文件",
+      ('Source: "%s"' % keep_json) in s_uk_off)
+adv_excl = dict(ADV, _extra_files=str(keep_json), _excludes="*.json")
+s_excl_extra, _ = packer.build_script(
+    make_cfg(TMP, is_dir=True, src=str(TMP / "目录 源"), update=False), adv_excl, inno_dir=INNO_DIR)
+check("普通模式: 额外单文件同样受用户排除规则约束",
+      ('Source: "%s"' % keep_json) not in s_excl_extra)
 
 # ============ 3. resolve_main_exe ============
 section("3. 主程序识别")
